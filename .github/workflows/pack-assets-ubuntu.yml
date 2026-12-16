@@ -29,7 +29,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang llvm device-tree-compiler mtools dosfstools python3
-      - name: Fetch TB710FU Linux DTS for hardware FDT
+      - name: Fetch and patch TB710FU 6-core SM8650Q-AB DTS for hardware FDT
         run: |
           set -euo pipefail
           git clone --depth 1 --filter=blob:none --sparse https://github.com/SpendyYT/tb710fu-linux.git .work/linux
@@ -39,6 +39,22 @@ jobs:
           cpp -nostdinc -I .work/linux/include -I .work/linux/include/uapi -I .work/linux/arch/arm64/boot/dts -undef -x assembler-with-cpp \
             .work/linux/arch/arm64/boot/dts/qcom/sm8650-lenovo-tb710fu.dts .work/tb710fu.pre.dts
           dtc -I dts -O dtb -o .work/tb710fu-linux.dtb .work/tb710fu.pre.dts
+
+          # Patch FDT for SM8650Q-AB 6-core TB710FU (MPIDRs 0x000, 0x300, 0x400, 0x500, 0x600, 0x700)
+          # and 19.2 MHz Qualcomm arch timer + 6 GiB Bank 1 memory window (0x880000000, 0x180000000)
+          fdtput -t u .work/tb710fu-linux.dtb /cpus timebase-frequency 19200000
+          fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@100 status disabled
+          fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@200 status disabled
+          fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@0   unixnu,cluster-type E
+          fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@300 unixnu,cluster-type P
+          fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@400 unixnu,cluster-type P
+          fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@500 unixnu,cluster-type P
+          fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@600 unixnu,cluster-type P
+          fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@700 unixnu,cluster-type P
+          # Replace /memory@80000000 (or /memory) with single 6 GiB bank1 span matching owned_memory_size=0x180000000
+          MEMNODE=$(fdtget -l .work/tb710fu-linux.dtb / | grep '^memory' | head -n 1)
+          echo "Found memory node: /$MEMNODE"
+          fdtput -t x .work/tb710fu-linux.dtb "/$MEMNODE" reg 0x00000008 0x80000000 0x00000001 0x80000000
           ls -lh .work/tb710fu-linux.dtb
       - name: Build BootShim, kernel.macho.adt, unixnu.toml, and 86 MiB FAT32 base
         run: |
@@ -68,7 +84,6 @@ jobs:
 
           ctx = Context(cli_parser().parse_args(['status', '-D', str(root), '--os', 'macos-27.3-26C5035r']))
           ctx.board.setdefault('payload', {}).setdefault('adt', {})['packed_data_ramdisk'] = True
-          print('Merged payload.adt:', json.dumps(ctx.board['payload']['adt'], indent=2))
           dtb_path = root / '.work/tb710fu-linux.dtb'
           adt = devicetree.generate(
               dtb_path, ctx.board,
@@ -100,6 +115,11 @@ jobs:
           adt_gic = enc_node(tree)
           (out / 'kernel.macho.adt').write_bytes(adt_gic)
           print(f'kernel.macho.adt: {len(adt_gic)} bytes (GIC base=0x{gic_base:x} size=0x{gic_size:x})')
+
+          # Verify 6 CPUs present
+          cpus_node = [c for c in root_children if name_of(c) == 'cpus'][0]
+          print('ADT CPUs:', [name_of(c) for c in cpus_node[1]])
+          assert len(cpus_node[1]) == 6, f'Expected 6 CPUs, got {len(cpus_node[1])}'
 
           # 3. Generate canonical unixnu.toml using tools/tb710fu_bootargs.py
           import tb710fu_bootargs
