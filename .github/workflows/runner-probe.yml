@@ -1,0 +1,17 @@
+name: Probe macOS runner availability
+on:
+  push:
+    branches: [runner-probe]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15, macos-14, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - run: |
+          uname -a
+          if command -v sw_vers >/dev/null; then sw_vers; fi
+          ls -la /usr/bin/aea /usr/bin/hdiutil 2>&1 || true
