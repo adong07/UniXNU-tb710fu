@@ -35,16 +35,15 @@ jobs:
           git clone --depth 1 --filter=blob:none --sparse https://github.com/SpendyYT/tb710fu-linux.git .work/linux
           git -C .work/linux fetch --depth 1 origin 4d04410798b538fbe4b50664e3a66d9500a2ed31
           git -C .work/linux checkout 4d04410798b538fbe4b50664e3a66d9500a2ed31
-          git -C .work/linux sparse-checkout set arch/arm64/boot/dts/qcom include/dt-bindings
-          cpp -nostdinc -I .work/linux/include -I .work/linux/arch/arm64/boot/dts -undef -x assembler-with-cpp \
+          git -C .work/linux sparse-checkout set arch/arm64/boot/dts/qcom include/dt-bindings include/uapi/linux
+          cpp -nostdinc -I .work/linux/include -I .work/linux/include/uapi -I .work/linux/arch/arm64/boot/dts -undef -x assembler-with-cpp \
             .work/linux/arch/arm64/boot/dts/qcom/sm8650-lenovo-tb710fu.dts .work/tb710fu.pre.dts
           dtc -I dts -O dtb -o .work/tb710fu-linux.dtb .work/tb710fu.pre.dts
           ls -lh .work/tb710fu-linux.dtb
-      - name: Build BootShim, kernel.macho.adt, unixnu.toml, and empty 86 MiB FAT32 volume
+      - name: Build BootShim, kernel.macho.adt, unixnu.toml, and 86 MiB FAT32 base
         run: |
           set -euo pipefail
           mkdir -p .work/pack-out
-          # 1. Compile BootShim.S with exact UniXNU bootimg.py parameters
           python3 - <<'PY'
           import json, struct, subprocess, sys, tomllib
           from pathlib import Path
@@ -68,7 +67,6 @@ jobs:
           from unixnu import devicetree
 
           ctx = Context(cli_parser().parse_args(['status', '-D', str(root), '--os', 'macos-27.3-26C5035r']))
-          # Ensure packed_data_ramdisk is enabled for DBRDISK1 data.dbr
           ctx.board.setdefault('payload', {}).setdefault('adt', {})['packed_data_ramdisk'] = True
           print('Merged payload.adt:', json.dumps(ctx.board['payload']['adt'], indent=2))
           dtb_path = root / '.work/tb710fu-linux.dtb'
@@ -94,7 +92,6 @@ jobs:
           tree = read_nodes(adt)
           root_props, root_children = tree
           arm_io = [c for c in root_children if name_of(c) == 'arm-io'][0]
-          # Update /arm-io/ranges and add /arm-io/intc
           arm_io_props, arm_io_children = arm_io
           new_arm_props = [(k, struct.pack('<QQQ', 0, gic_base, gic_size) if k == 'ranges' else v) for k, v in arm_io_props]
           arm_io[0][:] = new_arm_props
@@ -145,18 +142,19 @@ jobs:
           python3 tools/check_adt_identity.py --adt .work/pack-out/kernel.macho.adt --require-model Mac17,11
           python3 tools/verify/verify_adt.py --adt .work/pack-out/kernel.macho.adt
 
-          # 5. Create genuine mformat 86 MiB FAT32 template & check with check_payload_fat.py
-          MTOOLS_SKIP_CHECK=1 TZ=UTC mformat -C -F -T 176128 -v UNIXNU -N 53484e47 -i .work/pack-out/empty-86m.img ::
-          MTOOLS_SKIP_CHECK=1 TZ=UTC mmd -i .work/pack-out/empty-86m.img ::/EFI ::/EFI/UniXNU ::/EFI/UniXNU/Payloads
-          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/empty-86m.img .work/pack-out/unixnu.toml ::/EFI/UniXNU/unixnu.toml
-          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/empty-86m.img .work/pack-out/kernel.macho.adt ::/EFI/UniXNU/Payloads/kernel.macho.adt
-          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/empty-86m.img assets/verified/v55-nativemetal-touch-wifi.trustcache ::/EFI/UniXNU/Payloads/kernel.macho.trustcache
-          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/empty-86m.img assets/verified/v55-nativemetal-touch-wifi-bt.gpuaddon ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon
-          python3 tools/check_payload_fat.py .work/pack-out/empty-86m.img
-          gzip -1 .work/pack-out/empty-86m.img
+          # 5. Create genuine mformat 86 MiB FAT32 base & check with check_payload_fat.py
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mformat -C -F -T 176128 -v UNIXNU -N 53484e47 -i .work/pack-out/payload-base-86m.img ::
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mmd -i .work/pack-out/payload-base-86m.img ::/EFI ::/EFI/UniXNU ::/EFI/UniXNU/Payloads
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/payload-base-86m.img .work/pack-out/unixnu.toml ::/EFI/UniXNU/unixnu.toml
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/payload-base-86m.img .work/pack-out/kernel.macho.adt ::/EFI/UniXNU/Payloads/kernel.macho.adt
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/payload-base-86m.img assets/verified/v55-nativemetal-touch-wifi.trustcache ::/EFI/UniXNU/Payloads/kernel.macho.trustcache
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/payload-base-86m.img assets/verified/v55-nativemetal-touch-wifi-bt.gpuaddon ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon
+          python3 tools/check_payload_fat.py .work/pack-out/payload-base-86m.img
+          gzip -1 .work/pack-out/payload-base-86m.img
 
-          # 6. Copy mkbootimg.py from uefi-sheng
+          # 6. Copy mkbootimg.py and fetch official AOSP avbtool.py
           cp .work/uefi-sheng/Resources/Scripts/mkbootimg.py .work/pack-out/mkbootimg.py
+          curl -fsSL "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT" | base64 -d > .work/pack-out/avbtool.py || true
           ls -lh .work/pack-out/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
