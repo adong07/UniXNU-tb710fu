@@ -23,7 +23,6 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
   HOMEBREW_NO_ENV_HINTS: 1
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
   UNIXNU_COMMIT: 0c1bac3d51a3009dca1708b15a5198f4b43d057a
   MESA_COMMIT: 85fda3b36405bcaea8bffc64aa4f2651dc90770d
   GPU_ADDON_BUDGET: 12582912
@@ -31,7 +30,7 @@ env:
 jobs:
   gpu-addon:
     name: macos27 NativeMetal V2 (A750, zero Vulkan)
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Check out TB710FU repo
@@ -56,6 +55,14 @@ jobs:
           path: .work/UniXNU
           persist-credentials: false
 
+      - name: Select newest available Xcode on macos-15-intel
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_16*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
+          echo "Selected Xcode: $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.13'
@@ -63,11 +70,19 @@ jobs:
       - name: Install macOS build tools (llvm, bison, ninja, meson, rust 1.98.0)
         run: |
           set -euo pipefail
-          brew install llvm bison ninja
-          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          python3 -m pip install --quiet -r .work/UniXNU/scripts/requirements-adreno-compiler.txt
-          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          curl -fSL -o /tmp/llvm19.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz
+          mkdir -p /tmp/llvm19
+          tar -xf /tmp/llvm19.tar.xz -C /tmp/llvm19 --strip-components=1
+          rm -f /tmp/llvm19.tar.xz
+          echo "/tmp/llvm19/bin" >> "$GITHUB_PATH"
+          mkdir -p /usr/local/opt
+          ln -sfn /tmp/llvm19 /usr/local/opt/llvm
+          curl -fSL https://ftpmirror.gnu.org/bison/bison-3.8.2.tar.xz | tar -xJ -C /tmp
+          (cd /tmp/bison-3.8.2 && ./configure --prefix=/tmp/bison --quiet && make -j4 >/dev/null && make install >/dev/null)
+          echo "/tmp/bison/bin" >> "$GITHUB_PATH"
+          /tmp/bison/bin/bison --version | head -n 1
+          python3 -m pip install --quiet ninja meson -r .work/UniXNU/scripts/requirements-adreno-compiler.txt
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src --target aarch64-apple-darwin
           cargo +1.98.0 --version
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
