@@ -126,7 +126,7 @@ def build_compile_cmd(record: dict, source: Path, dest: Path, includes: list, ex
     ])
     if is_cpp:
         cmd.extend([
-            '-Wno-unnecessary-virtual-specifier',
+            '-Wno-unknown-warning-option',
             '-Wno-reorder-init-list',
             '-Wno-deprecated-enum-enum-conversion',
             '-Wno-overloaded-virtual',
