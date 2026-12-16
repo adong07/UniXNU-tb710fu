@@ -61,38 +61,43 @@ jobs:
           python3 - "$IMG" <<'PY'
           import sys, zstandard as zstd
           from pathlib import Path
-          img = Path(sys.argv[1])
-          out_dir = Path('.work/root-parts')
-          cctx = zstd.ZstdCompressor(level=1, threads=-1)
-          chunk_limit = 3500 * 1024 * 1024
-          part_idx = 0
-          written_in_part = 0
-          names = ['aa', 'ab', 'ac', 'ad', 'ae', 'af']
-          out_f = (out_dir / f'userdata-root.img.zst.part-{names[part_idx]}').open('wb')
 
           class SplitWriter:
+              def __init__(self, out_dir: Path, chunk_limit: int):
+                  self.out_dir = out_dir
+                  self.chunk_limit = chunk_limit
+                  self.names = ['aa', 'ab', 'ac', 'ad', 'ae', 'af']
+                  self.part_idx = 0
+                  self.written = 0
+                  self.fp = (out_dir / f'userdata-root.img.zst.part-{self.names[0]}').open('wb')
+
               def write(self, data):
-                  nonlocal part_idx, written_in_part, out_f
                   mv = memoryview(data)
                   off = 0
                   while off < len(mv):
-                      rem = chunk_limit - written_in_part
-                      take = min(rem, len(mv) - off)
-                      out_f.write(mv[off:off + take])
-                      written_in_part += take
+                      if self.written >= self.chunk_limit:
+                          self.fp.close()
+                          self.part_idx += 1
+                          self.written = 0
+                          self.fp = (self.out_dir / f'userdata-root.img.zst.part-{self.names[self.part_idx]}').open('wb')
+                      take = min(self.chunk_limit - self.written, len(mv) - off)
+                      self.fp.write(mv[off:off + take])
+                      self.written += take
                       off += take
-                      if written_in_part >= chunk_limit:
-                          out_f.close()
-                          part_idx += 1
-                          written_in_part = 0
-                          out_f = (out_dir / f'userdata-root.img.zst.part-{names[part_idx]}').open('wb')
                   return len(data)
-              def flush(self):
-                  out_f.flush()
 
+              def flush(self):
+                  self.fp.flush()
+
+              def close(self):
+                  self.fp.close()
+
+          img = Path(sys.argv[1])
+          writer = SplitWriter(Path('.work/root-parts'), 3500 * 1024 * 1024)
+          cctx = zstd.ZstdCompressor(level=1, threads=-1)
           with img.open('rb') as src:
-              cctx.copy_stream(src, SplitWriter(), read_size=4*1024*1024, write_size=4*1024*1024)
-          out_f.close()
+              cctx.copy_stream(src, writer, read_size=4*1024*1024, write_size=4*1024*1024)
+          writer.close()
           PY
           rm -f "$IMG"
           ls -lh .work/root-parts/
