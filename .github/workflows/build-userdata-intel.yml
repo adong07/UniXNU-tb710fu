@@ -1,4 +1,4 @@
-name: TB710FU userdata & seed (macos-15-intel)
+name: TB710FU userdata-root.img (macos-15-intel fast)
 on:
   push:
     branches: [userdata-intel]
@@ -13,69 +13,10 @@ defaults:
   run:
     shell: bash
 jobs:
-  seed:
-    runs-on: macos-15-intel
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: UniXNU/UniXNU
-          ref: 0c1bac3d51a3009dca1708b15a5198f4b43d057a
-          path: .work/UniXNU
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
-        with:
-          python-version: '3.13'
-      - name: Check disk space and prepare DarwinBoot & seed-data-grow
-        run: |
-          set -euo pipefail
-          df -h .
-          git -C .work/UniXNU submodule update --init --depth 1 -- drivers/DarwinBoot
-          git -C .work/UniXNU fetch --depth 1 origin ce025d6bc87e550590aa1e972191d98a67fa17c5
-          git -C .work/UniXNU checkout ce025d6bc87e550590aa1e972191d98a67fa17c5 -- scripts/seed-data-grow.py
-      - name: Install ipsw tool
-        run: |
-          set -euo pipefail
-          brew install blacktop/tap/ipsw
-          test -x /usr/bin/aea
-          test -x /usr/bin/hdiutil
-          test -x "$(command -v ipsw)"
-      - name: Build writable Data seed for chip 0x91ee1fd5
-        env:
-          UNIXNU_UNIQUE_CHIP_ID: "0x91ee1fd5"
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 tools/ci_userdata.py seed \
-            --data-gib 120 \
-            --data-user "user:123456" \
-            --auto-login \
-            --volume-uuid "A7B710F0-8650-4D27-9A01-26C5035F0001" \
-            --data-seed-max-bytes 0
-      - name: Collect seed artifacts
-        if: always()
-        run: python3 tools/ci_userdata.py collect || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: tb710fu-data-seed-0x91ee1fd5
-          path: .work/artifacts/
-          if-no-files-found: error
-          retention-days: 3
-
   userdata:
     runs-on: macos-15-intel
-    timeout-minutes: 180
+    timeout-minutes: 120
     steps:
-      - name: Free disk space on macos-15-intel runner
-        run: |
-          set -euo pipefail
-          df -h /
-          sudo rm -rf /Applications/Xcode_*.app /Library/Developer/CoreSimulator /Users/runner/Library/Android 2>/dev/null || true
-          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -88,13 +29,15 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.13'
-      - name: Prepare DarwinBoot and install ipsw + zstd
+      - name: Prepare DarwinBoot and install ipsw + python zstandard
         run: |
           set -euo pipefail
+          df -h /
           git -C .work/UniXNU submodule update --init --depth 1 -- drivers/DarwinBoot
           git -C .work/UniXNU fetch --depth 1 origin ce025d6bc87e550590aa1e972191d98a67fa17c5
           git -C .work/UniXNU checkout ce025d6bc87e550590aa1e972191d98a67fa17c5 -- scripts/seed-data-grow.py
-          brew install blacktop/tap/ipsw zstd
+          brew install blacktop/tap/ipsw
+          python3 -m pip install --quiet zstandard
           test -x /usr/bin/aea
           test -x /usr/bin/hdiutil
           test -x "$(command -v ipsw)"
@@ -107,7 +50,7 @@ jobs:
           python3 tools/ci_userdata.py dry-run
           python3 tools/ci_userdata.py build
           df -h /
-      - name: Compress and split userdata-root.img for reliable artifact upload
+      - name: Compress (zstd -1) and split userdata-root.img into 3500 MiB chunks
         run: |
           set -euo pipefail
           python3 tools/ci_userdata.py collect || true
@@ -115,8 +58,42 @@ jobs:
           IMG="$WORK/userdata/userdata-root.img"
           ls -lh "$IMG"
           mkdir -p .work/root-parts
-          # Compress with fast zstd (-1 -T0) and split into 3500 MiB chunks
-          zstd -1 -T0 --stdout "$IMG" | split -b 3500m - .work/root-parts/userdata-root.img.zst.part-
+          python3 - "$IMG" <<'PY'
+          import sys, zstandard as zstd
+          from pathlib import Path
+          img = Path(sys.argv[1])
+          out_dir = Path('.work/root-parts')
+          cctx = zstd.ZstdCompressor(level=1, threads=-1)
+          chunk_limit = 3500 * 1024 * 1024
+          part_idx = 0
+          written_in_part = 0
+          names = ['aa', 'ab', 'ac', 'ad', 'ae', 'af']
+          out_f = (out_dir / f'userdata-root.img.zst.part-{names[part_idx]}').open('wb')
+
+          class SplitWriter:
+              def write(self, data):
+                  nonlocal part_idx, written_in_part, out_f
+                  mv = memoryview(data)
+                  off = 0
+                  while off < len(mv):
+                      rem = chunk_limit - written_in_part
+                      take = min(rem, len(mv) - off)
+                      out_f.write(mv[off:off + take])
+                      written_in_part += take
+                      off += take
+                      if written_in_part >= chunk_limit:
+                          out_f.close()
+                          part_idx += 1
+                          written_in_part = 0
+                          out_f = (out_dir / f'userdata-root.img.zst.part-{names[part_idx]}').open('wb')
+                  return len(data)
+              def flush(self):
+                  out_f.flush()
+
+          with img.open('rb') as src:
+              cctx.copy_stream(src, SplitWriter(), read_size=4*1024*1024, write_size=4*1024*1024)
+          out_f.close()
+          PY
           rm -f "$IMG"
           ls -lh .work/root-parts/
           shasum -a 256 .work/root-parts/* > .work/artifacts/root-parts.sha256
@@ -128,7 +105,7 @@ jobs:
           path: .work/artifacts/
           if-no-files-found: warn
           retention-days: 3
-      - name: Upload compressed root image parts (part 1)
+      - name: Upload root part aa
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -137,7 +114,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
-      - name: Upload compressed root image parts (part 2)
+      - name: Upload root part ab
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -146,7 +123,7 @@ jobs:
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 3
-      - name: Upload compressed root image parts (part 3)
+      - name: Upload root part ac
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -155,7 +132,7 @@ jobs:
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 3
-      - name: Upload compressed root image parts (part 4)
+      - name: Upload root part ad
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -164,7 +141,7 @@ jobs:
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 3
-      - name: Upload compressed root image parts (part 5)
+      - name: Upload root part ae
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
