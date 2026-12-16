@@ -81,17 +81,22 @@ jobs:
           mkdir -p /tmp/llvm19
           tar -xf /tmp/llvm19.tar.xz -C /tmp/llvm19 --strip-components=1
           rm -f /tmp/llvm19.tar.xz
-          echo "/tmp/llvm19/bin" >> "$GITHUB_PATH"
-          export PATH="/tmp/llvm19/bin:$PATH"
-          mkdir -p /usr/local/opt
+          # Keep LLVM 19 keg-only (matching Homebrew) so XNU uses Apple Xcode clang for arm64e LSE/CAS atomics!
+          mkdir -p /usr/local/opt /tmp/tools-bin
           ln -sfn /tmp/llvm19 /usr/local/opt/llvm
           ln -sfn /tmp/llvm19 /usr/local/opt/lld
+          ln -sfn /tmp/llvm19/bin/ld.lld /tmp/tools-bin/ld.lld
+          ln -sfn /tmp/llvm19/bin/lld /tmp/tools-bin/lld
+          ln -sfn /tmp/llvm19/bin/llvm-objcopy /tmp/tools-bin/llvm-objcopy
           python3 -m pip install --quiet ninja
           if ! command -v unifdef >/dev/null; then
             curl -fSL https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz | tar -xz -C /tmp
             make -C /tmp/unifdef-2.12 -j4
-            cp /tmp/unifdef-2.12/unifdef /tmp/llvm19/bin/unifdef
+            cp /tmp/unifdef-2.12/unifdef /tmp/tools-bin/unifdef
           fi
+          echo "/tmp/tools-bin" >> "$GITHUB_PATH"
+          which clang
+          clang --version
           /tmp/llvm19/bin/clang --version
           /tmp/llvm19/bin/ld.lld --version
           cmake --version
