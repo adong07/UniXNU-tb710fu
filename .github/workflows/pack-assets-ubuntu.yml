@@ -97,7 +97,7 @@ jobs:
           # Project SM8650 GICv3 (/arm-io/intc) from tb710fu-linux.dtb into /arm-io
           from check_adt_identity import read_nodes, name_of
           from adt_set_defaults import enc_node
-          src_fdt = devicetree.read_fdt(dtb_path)
+          src_fdt = devicetree.read_fdt(dtb_path.read_bytes())
           gics = [e for e in src_fdt.walk() if e.name == 'interrupt-controller@17100000']
           assert len(gics) == 1, f'expected 1 GIC node, got {len(gics)}'
           gic = gics[0]
