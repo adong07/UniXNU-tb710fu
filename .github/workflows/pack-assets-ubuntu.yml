@@ -1,0 +1,165 @@
+name: TB710FU BootShim, ADT & FAT template (ubuntu-latest)
+on:
+  push:
+    branches: [pack-ubuntu]
+permissions:
+  contents: read
+jobs:
+  pack-meta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UniXNU/UniXNU
+          ref: 0c1bac3d51a3009dca1708b15a5198f4b43d057a
+          path: .work/UniXNU
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: 66421cb7bb5694843aec8de1ca3d1de4c20cca38
+          path: .work/uefi-sheng
+          persist-credentials: false
+      - name: Install clang, lld, dtc, mtools, python3
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang llvm device-tree-compiler mtools dosfstools python3
+      - name: Fetch TB710FU Linux DTS for hardware FDT
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/SpendyYT/tb710fu-linux.git .work/linux
+          git -C .work/linux fetch --depth 1 origin 4d04410798b538fbe4b50664e3a66d9500a2ed31
+          git -C .work/linux checkout 4d04410798b538fbe4b50664e3a66d9500a2ed31
+          git -C .work/linux sparse-checkout set arch/arm64/boot/dts/qcom include/dt-bindings
+          cpp -nostdinc -I .work/linux/include -I .work/linux/arch/arm64/boot/dts -undef -x assembler-with-cpp \
+            .work/linux/arch/arm64/boot/dts/qcom/sm8650-lenovo-tb710fu.dts .work/tb710fu.pre.dts
+          dtc -I dts -O dtb -o .work/tb710fu-linux.dtb .work/tb710fu.pre.dts
+          ls -lh .work/tb710fu-linux.dtb
+      - name: Build BootShim, kernel.macho.adt, unixnu.toml, and empty 86 MiB FAT32 volume
+        run: |
+          set -euo pipefail
+          mkdir -p .work/pack-out
+          # 1. Compile BootShim.S with exact UniXNU bootimg.py parameters
+          python3 - <<'PY'
+          import json, struct, subprocess, sys, tomllib
+          from pathlib import Path
+
+          root = Path('.').resolve()
+          fw = root / '.work/UniXNU'
+          uefi = root / '.work/uefi-sheng'
+          out = root / '.work/pack-out'
+          sys.path.insert(0, str(fw / 'scripts'))
+          sys.path.insert(0, str(root / 'tools'))
+
+          # 1. BootShim
+          from unixnu.bootimg import compile_shim
+          shim = compile_shim(uefi, base=0xA7100000, size=0x300000, requires_header=True, scratch=out)
+          (out / 'BootShim.bin').write_bytes(shim)
+          print(f'BootShim.bin: {len(shim)} bytes')
+
+          # 2. Generate kernel.macho.adt via official UniXNU devicetree.py + GIC projection
+          from unixnu.cli import parser as cli_parser
+          from unixnu.config import Context
+          from unixnu import devicetree
+
+          ctx = Context(cli_parser().parse_args(['status', '-D', str(root), '--os', 'macos-27.3-26C5035r']))
+          # Ensure packed_data_ramdisk is enabled for DBRDISK1 data.dbr
+          ctx.board.setdefault('payload', {}).setdefault('adt', {})['packed_data_ramdisk'] = True
+          print('Merged payload.adt:', json.dumps(ctx.board['payload']['adt'], indent=2))
+          dtb_path = root / '.work/tb710fu-linux.dtb'
+          adt = devicetree.generate(
+              dtb_path, ctx.board,
+              unique_chip_id='0x91ee1fd5',
+              data=True, trust=True, addon=True, root_policies=True
+          )
+
+          # Project SM8650 GICv3 (/arm-io/intc) from tb710fu-linux.dtb into /arm-io
+          from check_adt_identity import read_nodes, name_of
+          from adt_set_defaults import enc_node
+          src_fdt = devicetree.read_fdt(dtb_path)
+          gics = [e for e in src_fdt.walk() if e.name == 'interrupt-controller@17100000']
+          assert len(gics) == 1, f'expected 1 GIC node, got {len(gics)}'
+          gic = gics[0]
+          handles = {e.scalar('phandle'): e for e in src_fdt.walk() if 'phandle' in e.properties}
+          gic_base, gic_size = devicetree.arm_io_window([gic])
+          gic_keys = {'compatible', '#interrupt-cells', 'interrupt-controller', 'redistributor-stride', 'reg'}
+          gic_props = [(k, v) for k, v in devicetree.hardware_properties(gic, handles, gic_base) if k in gic_keys]
+          gic_props = [('name', b'intc\0'), *gic_props]
+
+          tree = read_nodes(adt)
+          root_props, root_children = tree
+          arm_io = [c for c in root_children if name_of(c) == 'arm-io'][0]
+          # Update /arm-io/ranges and add /arm-io/intc
+          arm_io_props, arm_io_children = arm_io
+          new_arm_props = [(k, struct.pack('<QQQ', 0, gic_base, gic_size) if k == 'ranges' else v) for k, v in arm_io_props]
+          arm_io[0][:] = new_arm_props
+          if not any(name_of(c) == 'intc' for c in arm_io_children):
+              arm_io_children.append((gic_props, []))
+          adt_gic = enc_node(tree)
+          (out / 'kernel.macho.adt').write_bytes(adt_gic)
+          print(f'kernel.macho.adt: {len(adt_gic)} bytes (GIC base=0x{gic_base:x} size=0x{gic_size:x})')
+
+          # 3. Generate canonical unixnu.toml using tools/tb710fu_bootargs.py
+          import tb710fu_bootargs
+          boot_args = tb710fu_bootargs.load_boot_args(root / 'board.toml')
+          print(f'boot_args ({len(boot_args)} bytes): {boot_args}')
+          unixnu_toml = (
+              'version = 1\n'
+              '[boot]\n'
+              'timeout = 3\n'
+              'default = "xnu"\n'
+              '[kits]\n'
+              'autoload = false\n'
+              '[[entry]]\n'
+              'id = "xnu"\n'
+              'title = "macOS 27.3 (TB710FU)"\n'
+              'type = "xnu"\n'
+              'path = "Payloads/kernel.macho"\n'
+              'initrd = "Payloads/scratch-data.img"\n'
+              f'args = "{boot_args}"\n'
+              '[[entry]]\n'
+              'id = "reset"\n'
+              'title = "Restart"\n'
+              'type = "action"\n'
+              'action = "reset"\n'
+              '[[entry]]\n'
+              'id = "shutdown"\n'
+              'title = "Power off"\n'
+              'type = "action"\n'
+              'action = "shutdown"\n'
+              '[[entry]]\n'
+              'id = "tools"\n'
+              'title = "Tools"\n'
+              'type = "action"\n'
+              'action = "tools"\n'
+          )
+          (out / 'unixnu.toml').write_text(unixnu_toml, encoding='utf-8')
+          PY
+
+          # 4. Run official ADT verifiers!
+          python3 tools/check_adt_identity.py --adt .work/pack-out/kernel.macho.adt --require-model Mac17,11
+          python3 tools/verify/verify_adt.py --adt .work/pack-out/kernel.macho.adt
+
+          # 5. Create genuine mformat 86 MiB FAT32 template & check with check_payload_fat.py
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mformat -C -F -T 176128 -v UNIXNU -N 53484e47 -i .work/pack-out/empty-86m.img ::
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mmd -i .work/pack-out/empty-86m.img ::/EFI ::/EFI/UniXNU ::/EFI/UniXNU/Payloads
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/empty-86m.img .work/pack-out/unixnu.toml ::/EFI/UniXNU/unixnu.toml
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/empty-86m.img .work/pack-out/kernel.macho.adt ::/EFI/UniXNU/Payloads/kernel.macho.adt
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/empty-86m.img assets/verified/v55-nativemetal-touch-wifi.trustcache ::/EFI/UniXNU/Payloads/kernel.macho.trustcache
+          MTOOLS_SKIP_CHECK=1 TZ=UTC mcopy -i .work/pack-out/empty-86m.img assets/verified/v55-nativemetal-touch-wifi-bt.gpuaddon ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon
+          python3 tools/check_payload_fat.py .work/pack-out/empty-86m.img
+          gzip -1 .work/pack-out/empty-86m.img
+
+          # 6. Copy mkbootimg.py from uefi-sheng
+          cp .work/uefi-sheng/Resources/Scripts/mkbootimg.py .work/pack-out/mkbootimg.py
+          ls -lh .work/pack-out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tb710fu-pack-meta-0x91ee1fd5
+          path: .work/pack-out/
+          retention-days: 3
