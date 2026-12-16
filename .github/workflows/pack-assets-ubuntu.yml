@@ -45,6 +45,9 @@ jobs:
           fdtput -t u .work/tb710fu-linux.dtb /cpus timebase-frequency 19200000
           fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@100 status disabled
           fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@200 status disabled
+          for child in $(fdtget -l .work/tb710fu-linux.dtb /cpus); do
+            case "$child" in cpu@*) ;; *) fdtput -r .work/tb710fu-linux.dtb "/cpus/$child" ;; esac
+          done
           fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@0   unixnu,cluster-type E
           fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@300 unixnu,cluster-type P
           fdtput -t s .work/tb710fu-linux.dtb /cpus/cpu@400 unixnu,cluster-type P
