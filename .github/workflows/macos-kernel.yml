@@ -16,13 +16,12 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
   HOMEBREW_NO_ENV_HINTS: 1
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 defaults:
   run:
     shell: bash
 jobs:
   kernel:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Check out the private device project
@@ -43,6 +42,14 @@ jobs:
           ref: fabdf173f4de125f4e5d09c961539658694e95f6
           path: .work/Adreno740
           persist-credentials: false
+      - name: Select newest available Xcode on macos-15-intel
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_16*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
+          echo "Selected Xcode: $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.13'
@@ -70,11 +77,26 @@ jobs:
       - name: Install the official host tools
         run: |
           set -euo pipefail
-          brew install llvm lld mtools dtc
+          curl -fSL -o /tmp/llvm19.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-X64.tar.xz
+          mkdir -p /tmp/llvm19
+          tar -xf /tmp/llvm19.tar.xz -C /tmp/llvm19 --strip-components=1
+          rm -f /tmp/llvm19.tar.xz
+          echo "/tmp/llvm19/bin" >> "$GITHUB_PATH"
+          export PATH="/tmp/llvm19/bin:$PATH"
+          mkdir -p /usr/local/opt
+          ln -sfn /tmp/llvm19 /usr/local/opt/llvm
+          ln -sfn /tmp/llvm19 /usr/local/opt/lld
+          python3 -m pip install --quiet ninja
           if ! command -v unifdef >/dev/null; then
-            brew install unifdef
-            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+            curl -fSL https://dotat.at/prog/unifdef/unifdef-2.12.tar.gz | tar -xz -C /tmp
+            make -C /tmp/unifdef-2.12 -j4
+            cp /tmp/unifdef-2.12/unifdef /tmp/llvm19/bin/unifdef
           fi
+          /tmp/llvm19/bin/clang --version
+          /tmp/llvm19/bin/ld.lld --version
+          cmake --version
+          ninja --version
+          unifdef -V || true
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk macosx --show-sdk-version
