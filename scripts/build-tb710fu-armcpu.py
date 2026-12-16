@@ -268,7 +268,7 @@ def main():
     cmd.extend([
         '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
         '-Wno-c99-designator', '-Wno-reorder-init-list',
-        '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier',
+        '-Wno-deprecated-enum-enum-conversion', '-Wno-unknown-warning-option',
         '-Wno-overriding-option', '-I', str(tree / '.cache/xnu-work/osfmk'), '-I', str(driver),
     ])
     cmd = [f'--target={target.TRIPLE}' if v.startswith('--target=') else v for v in cmd]
