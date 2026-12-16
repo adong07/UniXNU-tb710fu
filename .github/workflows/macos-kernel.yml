@@ -168,6 +168,26 @@ jobs:
             find "$tree/scripts" -type d -name __pycache__ -prune -exec rm -rf {} +
             shasum -a 256 "$tree/scripts/build-tb710fu-gop-display.py"
           done
+      - name: Strip Clang 20+ -Wno-unnecessary-virtual-specifier for Xcode 26.3
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          count = 0
+          for root in (Path('.work/UniXNU'), Path('scripts'), Path('configs')):
+              if not root.exists():
+                  continue
+              for p in root.rglob('*'):
+                  if p.is_file() and p.suffix in ('.py', '.sh', '.mk', '.h', '.c', '.cpp', '.toml', '') and p.stat().st_size < 2_000_000:
+                      try:
+                          t = p.read_text(encoding='utf-8')
+                      except Exception:
+                          continue
+                      if '-Wno-unnecessary-virtual-specifier' in t:
+                          p.write_text(t.replace('-Wno-unnecessary-virtual-specifier', '-Wno-unknown-warning-option'), encoding='utf-8')
+                          print('Stripped:', p)
+                          count += 1
+          print(f'Total files patched: {count}')
+          PY
       - name: Build and verify the native arm64e kernel
         env:
           GITHUB_TOKEN: ${{ github.token }}
