@@ -103,7 +103,7 @@ def compile_command(record, source, output, include_dirs, flags):
     command += flags + ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                         '-Wno-c99-designator', '-Wno-reorder-init-list',
                         '-Wno-deprecated-enum-enum-conversion',
-                        '-Wno-unnecessary-virtual-specifier', '-mgeneral-regs-only']
+                        '-Wno-unknown-warning-option', '-mgeneral-regs-only']
     for directory in include_dirs:
         command += ['-I', str(directory)]
     command += ['-MD', '-MF', str(output.with_suffix('.d'))]
